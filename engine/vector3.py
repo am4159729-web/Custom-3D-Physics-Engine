@@ -1,18 +1,4 @@
-def sqrt(x: float) -> float:
-    """Computes the square root of x using Newton's Method."""
-    if x < 0.0:
-        raise ValueError("Cannot take square root of a negative number")
-    if x == 0.0:
-        return 0.0
-
-    guess = x if x >= 1.0 else 1.0
-    for _ in range(60):
-        next_guess = 0.5 * (guess + x / guess)
-        if abs(next_guess - guess) <= 1e-12 * next_guess:
-            return next_guess
-        guess = next_guess
-    return guess
-
+from .math_utils import sqrt
 
 class Vector3:
     def __init__(self, x: float = 0.0, y: float = 0.0, z: float = 0.0):
