@@ -1,37 +1,5 @@
-from .vector3 import Vector3, sqrt
-
-PI = 3.141592653589793
-TWO_PI = 6.283185307179586
-
-
-def _wrap_angle(x: float) -> float:
-    """Wraps any angle in radians into the range [-PI, PI]."""
-    return (x + PI) % TWO_PI - PI
-
-
-def sin(x: float) -> float:
-    """Computes sin(x) using a Taylor series expansion."""
-    x = _wrap_angle(x)
-    term = x
-    total = x
-    x2 = x * x
-    for n in range(1, 14):
-        term *= -x2 / ((2 * n) * (2 * n + 1))
-        total += term
-    return total
-
-
-def cos(x: float) -> float:
-    """Computes cos(x) using a Taylor series expansion."""
-    x = _wrap_angle(x)
-    term = 1.0
-    total = 1.0
-    x2 = x * x
-    for n in range(1, 14):
-        term *= -x2 / ((2 * n - 1) * (2 * n))
-        total += term
-    return total
-
+from .vector3 import Vector3
+from .math_utils import sin, cos
 
 class Matrix3:
     def __init__(self,
