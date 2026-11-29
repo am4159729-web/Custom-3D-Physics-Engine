@@ -6,6 +6,7 @@ from .shapes import AABB, Shape, Sphere, Box, Plane
 from .rigidbody import RigidBody
 from .collision import Contact, broadphase_pairs, detect_collisions, collide_bodies
 from .solver import ContactSolver
+from .world import PhysicsWorld
 
 __all__ = [
     "math_utils",
@@ -22,5 +23,6 @@ __all__ = [
     "broadphase_pairs",
     "detect_collisions",
     "collide_bodies",
-    "ContactSolver"
+    "ContactSolver",
+    "PhysicsWorld"
 ]
