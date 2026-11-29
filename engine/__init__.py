@@ -5,6 +5,7 @@ from .quaternion import Quaternion
 from .shapes import AABB, Shape, Sphere, Box, Plane
 from .rigidbody import RigidBody
 from .collision import Contact, broadphase_pairs, detect_collisions, collide_bodies
+from .solver import ContactSolver
 
 __all__ = [
     "math_utils",
@@ -20,5 +21,6 @@ __all__ = [
     "Contact",
     "broadphase_pairs",
     "detect_collisions",
-    "collide_bodies"
+    "collide_bodies",
+    "ContactSolver"
 ]
