@@ -4,6 +4,7 @@ from .matrix3 import Matrix3
 from .quaternion import Quaternion
 from .shapes import AABB, Shape, Sphere, Box, Plane
 from .rigidbody import RigidBody
+from .collision import Contact, broadphase_pairs, detect_collisions, collide_bodies
 
 __all__ = [
     "math_utils",
@@ -15,5 +16,9 @@ __all__ = [
     "Sphere",
     "Box",
     "Plane",
-    "RigidBody"
+    "RigidBody",
+    "Contact",
+    "broadphase_pairs",
+    "detect_collisions",
+    "collide_bodies"
 ]
