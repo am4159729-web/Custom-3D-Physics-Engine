@@ -3,6 +3,7 @@ from .vector3 import Vector3
 from .matrix3 import Matrix3
 from .quaternion import Quaternion
 from .shapes import AABB, Shape, Sphere, Box, Plane
+from .rigidbody import RigidBody
 
 __all__ = [
     "math_utils",
@@ -13,5 +14,6 @@ __all__ = [
     "Shape",
     "Sphere",
     "Box",
-    "Plane"
+    "Plane",
+    "RigidBody"
 ]
