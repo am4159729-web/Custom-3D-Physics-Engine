@@ -11,7 +11,7 @@ class Contact:
         body_b: RigidBody,
         point: Vector3,
         normal: Vector3,
-        penetration: float
+        penetration: float,
     ):
         self.body_a = body_a
         self.body_b = body_b
@@ -19,8 +19,66 @@ class Contact:
         self.normal = normal.normalized()
         self.penetration = float(penetration)
 
+        self.local_point_a = body_a.world_to_local(self.point)
+        self.local_point_b = body_b.world_to_local(self.point)
+        self.normal_impulse = 0.0
+        self.tangent_impulse_1 = 0.0
+        self.tangent_impulse_2 = 0.0
+
     def __repr__(self) -> str:
         return f"Contact(point={self.point!r}, normal={self.normal!r}, pen={self.penetration:.4f})"
+
+
+class ContactCache:
+    """Matches contacts across frames in body-local space to warm start the solver."""
+
+    def __init__(self, match_distance: float = 0.05, min_normal_dot: float = 0.9):
+        self.match_dist_sq = float(match_distance) * float(match_distance)
+        self.min_normal_dot = float(min_normal_dot)
+        self._cache: dict[tuple[int, int], list[Contact]] = {}
+
+    def warm_start(self, contacts: list[Contact]) -> None:
+        if not self._cache:
+            return
+        used: dict[tuple[int, int], set[int]] = {}
+        for contact in contacts:
+            key = (id(contact.body_a), id(contact.body_b))
+            old_list = self._cache.get(key)
+            if not old_list:
+                continue
+
+            used_indices = used.setdefault(key, set())
+            best_idx = -1
+            best_dist_sq = self.match_dist_sq
+
+            for idx, old in enumerate(old_list):
+                if idx in used_indices:
+                    continue
+                if old.normal.dot(contact.normal) < self.min_normal_dot:
+                    continue
+                da_sq = (contact.local_point_a - old.local_point_a).length_squared()
+                db_sq = (contact.local_point_b - old.local_point_b).length_squared()
+                dist_sq = da_sq if da_sq > db_sq else db_sq
+                if dist_sq < best_dist_sq:
+                    best_dist_sq = dist_sq
+                    best_idx = idx
+
+            if best_idx != -1:
+                used_indices.add(best_idx)
+                matched = old_list[best_idx]
+                contact.normal_impulse = matched.normal_impulse
+                contact.tangent_impulse_1 = matched.tangent_impulse_1
+                contact.tangent_impulse_2 = matched.tangent_impulse_2
+
+    def store(self, contacts: list[Contact]) -> None:
+        new_cache: dict[tuple[int, int], list[Contact]] = {}
+        for contact in contacts:
+            key = (id(contact.body_a), id(contact.body_b))
+            new_cache.setdefault(key, []).append(contact)
+        self._cache = new_cache
+
+    def clear(self) -> None:
+        self._cache.clear()
 
 
 def broadphase_pairs(bodies: list[RigidBody]) -> list[tuple[RigidBody, RigidBody]]:
@@ -69,6 +127,77 @@ def collide_bodies(body_a: RigidBody, body_b: RigidBody) -> list[Contact]:
     return []
 
 
+def _deduplicate_contacts(contacts: list[Contact], min_dist_sq: float = 1e-6) -> list[Contact]:
+    unique: list[Contact] = []
+    for c in contacts:
+        duplicate = False
+        for idx, existing in enumerate(unique):
+            if (c.point - existing.point).length_squared() < min_dist_sq:
+                if c.penetration > existing.penetration:
+                    unique[idx] = c
+                duplicate = True
+                break
+        if not duplicate:
+            unique.append(c)
+    return unique
+
+
+def _reduce_manifold(contacts: list[Contact]) -> list[Contact]:
+    """Reduces a planar contact manifold to at most 4 well-spread points."""
+    if len(contacts) <= 4:
+        return contacts
+
+    n = contacts[0].normal
+
+    # 1. Deepest point
+    i0 = max(range(len(contacts)), key=lambda i: contacts[i].penetration)
+    p0 = contacts[i0].point
+
+    # 2. Furthest point from p0
+    i1 = max(
+        (i for i in range(len(contacts)) if i != i0),
+        key=lambda i: (contacts[i].point - p0).length_squared(),
+    )
+    p1 = contacts[i1].point
+
+    # 3. Point forming the largest triangle with (p0, p1)
+    edge01 = p1 - p0
+    i2 = max(
+        (i for i in range(len(contacts)) if i not in (i0, i1)),
+        key=lambda i: edge01.cross(contacts[i].point - p0).length_squared(),
+    )
+    p2 = contacts[i2].point
+
+    # Orient triangle (a, b, c) CCW around normal n so outside vertices yield positive expansion
+    a, b, c = p0, p1, p2
+    if (b - a).cross(c - a).dot(n) < 0.0:
+        b, c = c, b
+
+    ab = b - a
+    bc = c - b
+    ca = a - c
+
+    # 4. Point maximizing the convex quad area beyond triangle (a, b, c)
+    best_i3 = -1
+    best_area = -float("inf")
+    for i in range(len(contacts)):
+        if i in (i0, i1, i2):
+            continue
+        pt = contacts[i].point
+        area = max(
+            -ab.cross(pt - a).dot(n),
+            -bc.cross(pt - b).dot(n),
+            -ca.cross(pt - c).dot(n),
+        )
+        if area > best_area:
+            best_area = area
+            best_i3 = i
+
+    if best_i3 == -1:
+        return [contacts[i0], contacts[i1], contacts[i2]]
+    return [contacts[i0], contacts[i1], contacts[i2], contacts[best_i3]]
+
+
 def _collide_sphere_sphere(body_a: RigidBody, body_b: RigidBody) -> list[Contact]:
     ra = body_a.shape.radius
     rb = body_b.shape.radius
@@ -97,10 +226,12 @@ def _collide_sphere_plane(body_a: RigidBody, body_b: RigidBody) -> list[Contact]
     plane = body_b.shape
 
     dist = plane.normal.dot(body_a.position) - plane.distance
-    if dist >= sphere.radius:
+    if dist > sphere.radius + 1e-4:
         return []
 
     penetration = sphere.radius - dist
+    if penetration < 0.0:
+        penetration = 0.0
     normal = -plane.normal
     point = body_a.position - plane.normal * dist
     return [Contact(body_a, body_b, point, normal, penetration)]
@@ -115,7 +246,7 @@ def _collide_sphere_box(body_a: RigidBody, body_b: RigidBody) -> list[Contact]:
     closest_local = Vector3(
         clamp(local_center.x, -he.x, he.x),
         clamp(local_center.y, -he.y, he.y),
-        clamp(local_center.z, -he.z, he.z)
+        clamp(local_center.z, -he.z, he.z),
     )
 
     diff = local_center - closest_local
@@ -162,10 +293,10 @@ def _collide_box_plane(body_a: RigidBody, body_b: RigidBody) -> list[Contact]:
     normal = -plane.normal
     for v in vertices:
         dist = plane.normal.dot(v) - plane.distance
-        if dist < 0.0:
-            penetration = -dist
+        if dist <= 1e-4:
+            penetration = -dist if dist < 0.0 else 0.0
             contacts.append(Contact(body_a, body_b, v, normal, penetration))
-    return contacts
+    return _reduce_manifold(contacts)
 
 
 def _project_box_radius(axes: list[Vector3], extents: list[float], axis: Vector3) -> float:
@@ -179,7 +310,7 @@ def _project_box_radius(axes: list[Vector3], extents: list[float], axis: Vector3
 def _clip_polygon_against_plane(
     vertices: list[Vector3],
     plane_normal: Vector3,
-    plane_offset: float
+    plane_offset: float,
 ) -> list[Vector3]:
     if not vertices:
         return []
@@ -188,17 +319,17 @@ def _clip_polygon_against_plane(
     prev_d = plane_normal.dot(prev_v) - plane_offset
     for curr_v in vertices:
         curr_d = plane_normal.dot(curr_v) - plane_offset
-        prev_in = prev_d <= 0.0
-        curr_in = curr_d <= 0.0
+        prev_in = prev_d <= 1e-6
+        curr_in = curr_d <= 1e-6
         if curr_in:
             if not prev_in:
                 denom = prev_d - curr_d
-                t = prev_d / denom if abs_val(denom) > EPSILON else 0.0
+                t = clamp(prev_d / denom, 0.0, 1.0) if abs_val(denom) > 1e-12 else 0.0
                 output.append(prev_v + (curr_v - prev_v) * t)
             output.append(curr_v)
         elif prev_in:
             denom = prev_d - curr_d
-            t = prev_d / denom if abs_val(denom) > EPSILON else 0.0
+            t = clamp(prev_d / denom, 0.0, 1.0) if abs_val(denom) > 1e-12 else 0.0
             output.append(prev_v + (curr_v - prev_v) * t)
         prev_v = curr_v
         prev_d = curr_d
@@ -209,7 +340,7 @@ def _closest_points_segments(
     p1: Vector3,
     q1: Vector3,
     p2: Vector3,
-    q2: Vector3
+    q2: Vector3,
 ) -> tuple[Vector3, Vector3]:
     d1 = q1 - p1
     d2 = q2 - p2
@@ -266,7 +397,7 @@ def _collide_box_box(body_a: RigidBody, body_b: RigidBody) -> list[Contact]:
         ra = he_a[i]
         rb = _project_box_radius(axes_b, he_b, axis)
         overlap = ra + rb - abs_val(delta.dot(axis))
-        if overlap <= 0.0:
+        if overlap < -1e-4:
             return []
         if overlap < min_overlap:
             min_overlap = overlap
@@ -278,9 +409,10 @@ def _collide_box_box(body_a: RigidBody, body_b: RigidBody) -> list[Contact]:
         ra = _project_box_radius(axes_a, he_a, axis)
         rb = he_b[i]
         overlap = ra + rb - abs_val(delta.dot(axis))
-        if overlap <= 0.0:
+        if overlap < -1e-4:
             return []
-        if overlap < min_overlap:
+        # Small bias toward A's faces prevents reference-face flickering on aligned stacks
+        if overlap < min_overlap * 0.98 - 1e-4:
             min_overlap = overlap
             best_axis = axis
             best_index = 3 + i
@@ -295,9 +427,10 @@ def _collide_box_box(body_a: RigidBody, body_b: RigidBody) -> list[Contact]:
             ra = _project_box_radius(axes_a, he_a, axis)
             rb = _project_box_radius(axes_b, he_b, axis)
             overlap = ra + rb - abs_val(delta.dot(axis))
-            if overlap <= 0.0:
+            if overlap < -1e-4:
                 return []
-            if overlap < min_overlap - 1e-4:
+            # Stronger bias toward face contacts over edge-edge contacts
+            if overlap < min_overlap * 0.95 - 1e-3:
                 min_overlap = overlap
                 best_axis = axis
                 best_index = 6 + i * 3 + j
@@ -344,7 +477,7 @@ def _collide_box_box(body_a: RigidBody, body_b: RigidBody) -> list[Contact]:
             inc_center + u + v,
             inc_center - u + v,
             inc_center - u - v,
-            inc_center + u - v
+            inc_center + u - v,
         ]
 
         other_ref = [k for k in range(3) if k != ref_idx]
@@ -361,7 +494,8 @@ def _collide_box_box(body_a: RigidBody, body_b: RigidBody) -> list[Contact]:
             if dist <= 1e-4:
                 pen = -dist if dist < 0.0 else 0.0
                 contacts.append(Contact(body_a, body_b, p, best_axis, pen))
-        return contacts
+        contacts = _deduplicate_contacts(contacts)
+        return _reduce_manifold(contacts)
 
     edge_idx = best_index - 6
     i = edge_idx // 3
@@ -383,4 +517,5 @@ def _collide_box_box(body_a: RigidBody, body_b: RigidBody) -> list[Contact]:
     db = axes_b[j] * he_b[j]
     c1, c2 = _closest_points_segments(pa - da, pa + da, pb - db, pb + db)
     point = (c1 + c2) * 0.5
-    return [Contact(body_a, body_b, point, best_axis, min_overlap)]
+    pen = min_overlap if min_overlap > 0.0 else 0.0
+    return [Contact(body_a, body_b, point, best_axis, pen)]
