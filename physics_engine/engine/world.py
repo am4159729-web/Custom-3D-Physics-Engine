@@ -1,6 +1,6 @@
 from .vector3 import Vector3
 from .rigidbody import RigidBody
-from .collision import Contact, detect_collisions
+from .collision import Contact, ContactCache, detect_collisions
 from .solver import ContactSolver
 
 
@@ -14,6 +14,7 @@ class PhysicsWorld:
         self.gravity = Vector3(0.0, -9.81, 0.0) if gravity is None else gravity.copy()
         self.solver = ContactSolver() if solver is None else solver
         self.substeps = 1 if int(substeps) < 1 else int(substeps)
+        self.contact_cache = ContactCache()
         self.bodies: list[RigidBody] = []
         self.contacts: list[Contact] = []
         self.time = 0.0
@@ -29,6 +30,7 @@ class PhysicsWorld:
     def clear(self) -> None:
         self.bodies.clear()
         self.contacts.clear()
+        self.contact_cache.clear()
         self.time = 0.0
 
     def set_gravity(self, gravity: Vector3) -> None:
@@ -53,10 +55,15 @@ class PhysicsWorld:
         for _ in range(self.substeps):
             for body in self.bodies:
                 body.integrate_forces(sub_dt)
+
+            last_contacts = detect_collisions(self.bodies)
+            self.contact_cache.warm_start(last_contacts)
+            self.solver.solve(last_contacts)
+
             for body in self.bodies:
                 body.integrate_velocities(sub_dt)
-            last_contacts = detect_collisions(self.bodies)
-            self.solver.solve(last_contacts)
+
+            self.contact_cache.store(last_contacts)
 
         for body in self.bodies:
             body.clear_forces()
